@@ -1,0 +1,33 @@
+transformer_from_scratch/
+│
+├── tokenizer/
+│   ├── tokenizer.py
+│   └── vocab.json
+│
+├── data/
+│   ├── dataset.py
+│   └── prepare.py
+│
+├── model/
+│   ├── embeddings.py
+│   ├── positional_encoding.py
+│   ├── attention.py
+│   ├── multi_head_attention.py
+│   ├── feed_forward.py
+│   ├── encoder_layer.py
+│   ├── decoder_layer.py
+│   ├── encoder.py
+│   ├── decoder.py
+│   └── transformer.py
+│
+├── training/
+│   ├── train.py
+│   └── scheduler.py
+│
+├── generation/
+│   └── generate.py
+│
+├── evaluation/
+│   └── evaluate.py
+│
+└── config.py
