@@ -47,3 +47,6 @@ class TransformerDecoderOnly(nn.Module):
         logits = self.output_projection(x)  # [B, T, vocab_size]
 
         return logits
+    def reset_cache(self):
+        for layer in self.decoder.layers:
+            layer.multihead_attn.kv_cache.reset()

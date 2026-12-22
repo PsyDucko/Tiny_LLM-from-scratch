@@ -1,17 +1,19 @@
+
 import torch
 
 from tokenizer.tokenizer import ByteTokenizer
-from model.transformer import Transformer
+from model.transformer_decoder_only import TransformerDecoderOnly
 
 
 # ============================================================
-# Configuration
+# Configuration (MUST MATCH train.py)
 # ============================================================
 
 VOCAB_SIZE = 259
 
 D_MODEL = 512
 NUM_HEADS = 8
+NUM_KV_HEADS = 4
 D_FF = 2048
 NUM_LAYERS = 6
 MAX_SEQ_LEN = 512
@@ -29,10 +31,10 @@ tokenizer = ByteTokenizer()
 
 
 # ============================================================
-# Load model
+# Load Model
 # ============================================================
 
-model = Transformer(
+model = TransformerDecoderOnly(
     vocab_size=VOCAB_SIZE,
     d_model=D_MODEL,
     num_heads=NUM_HEADS,
@@ -41,110 +43,127 @@ model = Transformer(
     max_seq_len=MAX_SEQ_LEN
 ).to(DEVICE)
 
-model.load_state_dict(
-    torch.load(
-        "transformer.pth",
-        map_location=DEVICE
-    )
+
+checkpoint = torch.load(
+    "transformer.pth",
+    map_location=DEVICE
 )
+
+model.load_state_dict(checkpoint)
 
 model.eval()
 
+print("Model loaded successfully!")
+
 
 # ============================================================
-# Translation function
+# Text Generation
 # ============================================================
 
-def translate(source_text, max_length=50):
 
-    # --------------------------------------------------------
-    # Encode source
-    # --------------------------------------------------------
+def generate_text(
+    prompt,
+    max_new_tokens=100,
+    temperature=1.0,
+    top_k=50
+):
+    # Reset all layer caches before a new prompt
+    model.reset_cache()
 
-    src = tokenizer.encode(
-        source_text,
+    input_ids = tokenizer.encode(
+        prompt,
         add_bos=True,
-        add_eos=True
+        add_eos=False
     )
 
-    src = src.unsqueeze(0).to(DEVICE)
-    # [1, S]
-
-
-    # --------------------------------------------------------
-    # Start decoder with BOS
-    # --------------------------------------------------------
-
-    tgt = torch.tensor(
-        [[tokenizer.BOS]],
-        dtype=torch.long,
-        device=DEVICE
-    )
-    # [1, 1]
-
-
-    # --------------------------------------------------------
-    # Autoregressive generation
-    # --------------------------------------------------------
+    input_ids = input_ids.unsqueeze(0).to(DEVICE)
 
     with torch.no_grad():
 
-        for _ in range(max_length):
+        # -----------------------------------------
+        # PREFILL: process entire prompt ONCE
+        # -----------------------------------------
 
-            # Forward pass
-            logits = model(
-                src,
-                tgt
-            )
+        logits = model(
+            input_ids,
+            # use_cache=True
+        )
 
-            # logits:
-            # [1, T, VOCAB_SIZE]
+        for _ in range(max_new_tokens):
 
-            # Get prediction for LAST position
             next_token_logits = logits[:, -1, :]
-            # [1, VOCAB_SIZE]
 
-            # Greedy decoding
-            next_token = torch.argmax(
-                next_token_logits,
-                dim=-1,
-                keepdim=True
+            next_token_logits = (
+                next_token_logits / temperature
             )
-            # [1, 1]
 
-            # Append predicted token
-            tgt = torch.cat(
-                [tgt, next_token],
+            if top_k is not None:
+                values, indices = torch.topk(
+                    next_token_logits,
+                    min(top_k, next_token_logits.size(-1))
+                )
+
+                filtered = torch.full_like(
+                    next_token_logits,
+                    float("-inf")
+                )
+
+                filtered.scatter_(-1, indices, values)
+                next_token_logits = filtered
+
+            probs = torch.softmax(
+                next_token_logits,
+                dim=-1
+            )
+
+            next_token = torch.multinomial(
+                probs, num_samples=1
+            )
+
+            input_ids = torch.cat(
+                [input_ids, next_token],
                 dim=1
             )
 
-            # Stop if EOS generated
             if next_token.item() == tokenizer.EOS:
                 break
 
+            # -------------------------------------
+            # DECODE: process ONLY new token
+            # -------------------------------------
 
-    # --------------------------------------------------------
-    # Decode
-    # --------------------------------------------------------
+            logits = model(
+                next_token,
+                #use_cache=True
+            )
 
-    result = tokenizer.decode(
-        tgt[0]
-    )
+    return tokenizer.decode(input_ids[0])
 
-    return result
 
 
 # ============================================================
-# Test
+# Interactive Testing
 # ============================================================
+
+print("\nMini LLM ready!")
+print("Type 'exit' to quit.")
 
 while True:
 
-    text = input("\nEnglish: ")
+    prompt = input("\nPrompt: ")
 
-    if text.lower() == "exit":
+    if prompt.lower() == "exit":
         break
 
-    translation = translate(text)
+    if not prompt.strip():
+        continue
 
-    print("French:", translation)
+    generated = generate_text(
+        prompt,
+        max_new_tokens=100,
+        temperature=0.8,
+        top_k=50
+    )
+
+    print("\nGenerated text:")
+    print(generated)

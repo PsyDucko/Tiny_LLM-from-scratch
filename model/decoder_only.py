@@ -12,7 +12,7 @@ class decoder(nn.Module):
     ):
         super().__init__()
         self.layers = nn.ModuleList([
-            DL.DecoderLayer(d_model, num_heads, d_ff)
+            DL.DecoderLayer(d_model, num_heads, num_kv_heads=num_heads//2, d_ff=d_ff)
             for _ in range(num_layers)
         ])
 
