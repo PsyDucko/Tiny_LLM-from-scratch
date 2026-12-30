@@ -5,40 +5,43 @@ import model.feed_forward as FF
 from optimizers.RMSnorm import RMSnorm
 class DecoderLayer(nn.Module):
     def __init__(
-            self,
-            d_model: int,
-            num_heads: int,
-            num_kv_heads: int,
-            d_ff: int = 2048):
+        self,
+        d_model: int,
+        num_heads: int,
+        num_kv_heads: int,
+        d_ff: int = 2048
+    ):
         super().__init__()
-        # Masked self-attention
+
         self.multihead_attn = MHA.MultiHeadAttention(
             d_model,
             num_heads,
-            num_kv_heads=num_kv_heads,
-            mask=True)
-        self.ff = FF.FeedForward(
-            d_model,
-            d_ff
-            )
+            num_kv_heads,
+            mask=True
+        )
+
+        self.ff = FF.FeedForward(d_model, d_ff)
+
         self.norm1 = RMSnorm(d_model)
         self.norm2 = RMSnorm(d_model)
 
     def forward(
-            self,
-            x: torch.Tensor,
-            context: torch.Tensor) -> torch.Tensor:
-        # x: [B, T, d_model]
-        # context: [B, S, d_model]
+        self,
+        x: torch.Tensor,
+        use_cache=True,
+        position_offset=0
+    ):
 
-        # 1. Masked self-attention
-        attn_output1, y = self.multihead_attn(x)
-        # attn_output1: [B, T, d_model]
-        x = self.norm1(x + attn_output1)
+        attn_output, attn_weights = self.multihead_attn(
+            x,
+            use_cache=use_cache,
+            position_offset=position_offset
+        )
 
-        # 2. Cross-attention
-        attn_output2 = self.ff(x)
-        # attn_output2: [B, T, d_model]
-        x = self.norm2(x + attn_output2)
+        x = self.norm1(x + attn_output)
 
-        return x
+        ff_output = self.ff(x)
+
+        x = self.norm2(x + ff_output)
+
+        return x, attn_weights
