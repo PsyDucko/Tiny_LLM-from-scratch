@@ -1,7 +1,9 @@
+
 import csv
 import torch
 import torch.nn as nn
 import torch.optim as optim
+
 from torch.utils.data import Dataset, DataLoader
 from tqdm import tqdm
 
@@ -17,8 +19,10 @@ VOCAB_SIZE = 259
 
 D_MODEL = 512
 NUM_HEADS = 8
+NUM_KV_HEADS = 4
 D_FF = 2048
 NUM_LAYERS = 6
+
 MAX_SEQ_LEN = 512
 
 BATCH_SIZE = 32
@@ -43,24 +47,20 @@ tokenizer = ByteTokenizer()
 
 texts = []
 
-with open("cefr_leveled_texts.csv",
+with open(
+    "cefr_leveled_texts.csv",
     "r",
     encoding="utf-8"
 ) as f:
 
     reader = csv.reader(f)
 
-    # Skip header
-    next(reader)
+    next(reader, None)
 
     for row in reader:
 
-        if len(row) == 0:
+        if not row:
             continue
-
-        # ----------------------------------------------------
-        # First column contains English text/story
-        # ----------------------------------------------------
 
         text = row[0].strip()
 
@@ -88,28 +88,15 @@ class TextDataset(Dataset):
 
         for text in texts:
 
-            # ------------------------------------------------
-            # Encode entire text
-            # ------------------------------------------------
-
             tokens = tokenizer.encode(
                 text,
                 add_bos=True,
                 add_eos=True
             )
 
-            # ------------------------------------------------
-            # Split long text into chunks
-            # ------------------------------------------------
-
-            # We need:
-            #
-            # input  = tokens[:-1]
-            # target = tokens[1:]
-            #
-            # Therefore each sample can contain at most
-            # MAX_SEQ_LEN tokens.
-            # ------------------------------------------------
+            # Each input can contain at most max_seq_len
+            # tokens, so we need max_seq_len + 1
+            # tokens to construct input-target pairs.
 
             for i in range(
                 0,
@@ -118,10 +105,9 @@ class TextDataset(Dataset):
             ):
 
                 chunk = tokens[
-                    i : i + max_seq_len
+                    i : i + max_seq_len + 1
                 ]
 
-                # Need at least 2 tokens
                 if len(chunk) < 2:
                     continue
 
@@ -129,23 +115,15 @@ class TextDataset(Dataset):
                 target_ids = chunk[1:]
 
                 self.samples.append(
-                    (
-                        input_ids,
-                        target_ids
-                    )
+                    (input_ids, target_ids)
                 )
 
     def __len__(self):
         return len(self.samples)
 
     def __getitem__(self, idx):
-
         return self.samples[idx]
 
-
-# ============================================================
-# Create Dataset
-# ============================================================
 
 dataset = TextDataset(
     texts,
@@ -153,7 +131,12 @@ dataset = TextDataset(
     MAX_SEQ_LEN
 )
 
-print(f"Number of training chunks: {len(dataset)}")
+print(
+    f"Number of training chunks: {len(dataset)}"
+)
+
+if len(dataset) == 0:
+    raise ValueError("Dataset contains no valid training samples.")
 
 
 # ============================================================
@@ -166,39 +149,33 @@ def collate_fn(batch):
     targets = []
 
     max_len = max(
-        len(x[0])
-        for x in batch
+        len(sample[0])
+        for sample in batch
     )
 
     for input_ids, target_ids in batch:
 
         padding_length = max_len - len(input_ids)
 
-        # --------------------------------------------
-        # Pad input
-        # --------------------------------------------
+        if padding_length > 0:
 
-        input_ids = torch.cat([
-            input_ids,
-            torch.full(
-                (padding_length,),
-                tokenizer.PAD,
-                dtype=torch.long
-            )
-        ])
+            input_ids = torch.cat([
+                input_ids,
+                torch.full(
+                    (padding_length,),
+                    tokenizer.PAD,
+                    dtype=torch.long
+                )
+            ])
 
-        # --------------------------------------------
-        # Pad target
-        # --------------------------------------------
-
-        target_ids = torch.cat([
-            target_ids,
-            torch.full(
-                (padding_length,),
-                tokenizer.PAD,
-                dtype=torch.long
-            )
-        ])
+            target_ids = torch.cat([
+                target_ids,
+                torch.full(
+                    (padding_length,),
+                    tokenizer.PAD,
+                    dtype=torch.long
+                )
+            ])
 
         inputs.append(input_ids)
         targets.append(target_ids)
@@ -217,7 +194,8 @@ dataloader = DataLoader(
     dataset,
     batch_size=BATCH_SIZE,
     shuffle=True,
-    collate_fn=collate_fn
+    collate_fn=collate_fn,
+    pin_memory=(DEVICE.type == "cuda")
 )
 
 
@@ -229,6 +207,7 @@ model = TransformerDecoderOnly(
     vocab_size=VOCAB_SIZE,
     d_model=D_MODEL,
     num_heads=NUM_HEADS,
+    num_kv_heads=NUM_KV_HEADS,
     d_ff=D_FF,
     num_layers=NUM_LAYERS,
     max_seq_len=MAX_SEQ_LEN
@@ -261,9 +240,9 @@ optimizer = optim.AdamW(
 
 print(f"Using device: {DEVICE}")
 
-model.train()
-
 for epoch in range(EPOCHS):
+
+    model.train()
 
     total_loss = 0.0
 
@@ -275,78 +254,41 @@ for epoch in range(EPOCHS):
 
     for input_ids, target_ids in progress_bar:
 
-        # ----------------------------------------------------
-        # Move to GPU
-        # ----------------------------------------------------
-
-        input_ids = input_ids.to(DEVICE)
-        target_ids = target_ids.to(DEVICE)
-
-        # ----------------------------------------------------
-        # Forward pass
-        # ----------------------------------------------------
-
-        #
-        # Decoder-only model:
-        #
-        # input_ids
-        #      ↓
-        # Transformer
-        #      ↓
-        # logits
-        #
-        # [B, T, VOCAB_SIZE]
-        #
-
-        logits = model(input_ids)
-
-        # ----------------------------------------------------
-        # Reshape for CrossEntropyLoss
-        # ----------------------------------------------------
-
-        # logits:
-        #
-        # [B, T, V]
-        #
-        # becomes:
-        #
-        # [B*T, V]
-        #
-
-        logits = logits.reshape(
-            -1,
-            VOCAB_SIZE
+        input_ids = input_ids.to(
+            DEVICE,
+            non_blocking=True
         )
 
-        # target:
-        #
-        # [B, T]
-        #
-        # becomes:
-        #
-        # [B*T]
-        #
-
-        targets = target_ids.reshape(-1)
+        target_ids = target_ids.to(
+            DEVICE,
+            non_blocking=True
+        )
 
         # ----------------------------------------------------
-        # Loss
+        # Forward
         # ----------------------------------------------------
+
+        optimizer.zero_grad(set_to_none=True)
+
+        logits = model(
+            input_ids,
+            use_cache=False,
+            position_offset=0
+        )
+
+        # [B, T, V] -> [B*T, V]
 
         loss = criterion(
-            logits,
-            targets
+            logits.reshape(-1, VOCAB_SIZE),
+            target_ids.reshape(-1)
         )
 
         # ----------------------------------------------------
         # Backpropagation
         # ----------------------------------------------------
 
-        optimizer.zero_grad()
-
         loss.backward()
 
-        # Gradient clipping
         torch.nn.utils.clip_grad_norm_(
             model.parameters(),
             max_norm=1.0
@@ -354,19 +296,13 @@ for epoch in range(EPOCHS):
 
         optimizer.step()
 
-        # ----------------------------------------------------
-        # Logging
-        # ----------------------------------------------------
-
         total_loss += loss.item()
 
         progress_bar.set_postfix(
             loss=f"{loss.item():.4f}"
         )
 
-    average_loss = (
-        total_loss / len(dataloader)
-    )
+    average_loss = total_loss / len(dataloader)
 
     print(
         f"Epoch [{epoch + 1}/{EPOCHS}] "

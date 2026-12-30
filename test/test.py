@@ -16,6 +16,7 @@ NUM_HEADS = 8
 NUM_KV_HEADS = 4
 D_FF = 2048
 NUM_LAYERS = 6
+
 MAX_SEQ_LEN = 512
 
 DEVICE = torch.device(
@@ -38,6 +39,7 @@ model = TransformerDecoderOnly(
     vocab_size=VOCAB_SIZE,
     d_model=D_MODEL,
     num_heads=NUM_HEADS,
+    num_kv_heads=NUM_KV_HEADS,
     d_ff=D_FF,
     num_layers=NUM_LAYERS,
     max_seq_len=MAX_SEQ_LEN
@@ -46,7 +48,8 @@ model = TransformerDecoderOnly(
 
 checkpoint = torch.load(
     "transformer.pth",
-    map_location=DEVICE
+    map_location=DEVICE,
+    weights_only=True
 )
 
 model.load_state_dict(checkpoint)
@@ -60,15 +63,29 @@ print("Model loaded successfully!")
 # Text Generation
 # ============================================================
 
-
+@torch.inference_mode()
 def generate_text(
     prompt,
     max_new_tokens=100,
-    temperature=1.0,
+    temperature=0.8,
     top_k=50
 ):
-    # Reset all layer caches before a new prompt
+
+    if temperature <= 0:
+        raise ValueError("Temperature must be greater than zero.")
+
+    if max_new_tokens < 0:
+        raise ValueError("max_new_tokens cannot be negative.")
+
+    # --------------------------------------------------------
+    # Reset cache before every new prompt
+    # --------------------------------------------------------
+
     model.reset_cache()
+
+    # --------------------------------------------------------
+    # Tokenize prompt
+    # --------------------------------------------------------
 
     input_ids = tokenizer.encode(
         prompt,
@@ -78,67 +95,107 @@ def generate_text(
 
     input_ids = input_ids.unsqueeze(0).to(DEVICE)
 
-    with torch.no_grad():
+    prompt_len = input_ids.size(1)
 
-        # -----------------------------------------
-        # PREFILL: process entire prompt ONCE
-        # -----------------------------------------
-
-        logits = model(
-            input_ids,
-            # use_cache=True
+    if prompt_len > MAX_SEQ_LEN:
+        raise ValueError(
+            f"Prompt length {prompt_len} exceeds "
+            f"MAX_SEQ_LEN {MAX_SEQ_LEN}."
         )
 
-        for _ in range(max_new_tokens):
+    # --------------------------------------------------------
+    # PREFILL
+    # Process entire prompt once
+    # --------------------------------------------------------
 
-            next_token_logits = logits[:, -1, :]
+    logits = model(
+        input_ids,
+        use_cache=True,
+        position_offset=0
+    )
 
-            next_token_logits = (
-                next_token_logits / temperature
+    # Number of tokens already stored in cache
+    position_offset = prompt_len
+
+    # --------------------------------------------------------
+    # GENERATION
+    # --------------------------------------------------------
+
+    for step in range(max_new_tokens):
+
+        next_token_logits = logits[:, -1, :]
+
+        # Temperature scaling
+        next_token_logits = (
+            next_token_logits / temperature
+        )
+
+        # Top-K sampling
+        if top_k is not None:
+
+            k = min(
+                top_k,
+                next_token_logits.size(-1)
             )
 
-            if top_k is not None:
-                values, indices = torch.topk(
-                    next_token_logits,
-                    min(top_k, next_token_logits.size(-1))
-                )
-
-                filtered = torch.full_like(
-                    next_token_logits,
-                    float("-inf")
-                )
-
-                filtered.scatter_(-1, indices, values)
-                next_token_logits = filtered
-
-            probs = torch.softmax(
+            values, indices = torch.topk(
                 next_token_logits,
-                dim=-1
+                k
             )
 
-            next_token = torch.multinomial(
-                probs, num_samples=1
+            filtered_logits = torch.full_like(
+                next_token_logits,
+                float("-inf")
             )
 
-            input_ids = torch.cat(
-                [input_ids, next_token],
-                dim=1
+            filtered_logits.scatter_(
+                -1,
+                indices,
+                values
             )
 
-            if next_token.item() == tokenizer.EOS:
-                break
+            next_token_logits = filtered_logits
 
-            # -------------------------------------
-            # DECODE: process ONLY new token
-            # -------------------------------------
+        # Probability distribution
+        probs = torch.softmax(
+            next_token_logits,
+            dim=-1
+        )
 
-            logits = model(
-                next_token,
-                #use_cache=True
-            )
+        # Sample next token
+        next_token = torch.multinomial(
+            probs,
+            num_samples=1
+        )
+
+        # Add generated token to output
+        input_ids = torch.cat(
+            [input_ids, next_token],
+            dim=1
+        )
+
+        # Stop on EOS
+        if next_token.item() == tokenizer.EOS:
+            break
+
+        # ----------------------------------------------------
+        # DECODE
+        # Process ONLY the newly generated token
+        # ----------------------------------------------------
+
+        if position_offset >= MAX_SEQ_LEN:
+            break
+
+        logits = model(
+            next_token,
+            use_cache=True,
+            position_offset=position_offset
+        )
+
+        # Update offset after successful cache insertion
+        position_offset += next_token.size(1)
 
     return tokenizer.decode(input_ids[0])
-
 
 
 # ============================================================
